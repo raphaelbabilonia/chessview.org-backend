@@ -47,9 +47,9 @@ Create `.env` from `.env.example`:
 ```env
 PORT=5000
 MONGO_URI=mongodb://127.0.0.1:27017/chessview
-JWT_SECRET=change-me-in-production
+JWT_SECRET=change-this-local-secret-before-deploying
 JWT_EXPIRES_IN=7d
-CLIENT_URL=http://localhost:3000
+CLIENT_URL=http://127.0.0.1:3000,http://localhost:3000
 NODE_ENV=development
 MEMORY_STORE=false
 ```
