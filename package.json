@@ -35,6 +35,8 @@
     "agent:audit-cfc-identities": "node \"Codex Tournament Pipeline/scripts/audit-cfc-identities.js\"",
     "agent:reconcile-tournament-schedules": "node \"Codex Tournament Pipeline/scripts/reconcile-schedules.js\"",
     "agent:supervise-tournament-acquisition": "node \"Codex Tournament Pipeline/scripts/supervise.js\"",
+    "agent:optimize-tournament-acquisition": "node \"Codex Tournament Pipeline/scripts/daily-optimizer.js\"",
+    "agent:postcheck-tournament-improvements": "node \"Codex Tournament Pipeline/scripts/daily-optimizer.js\" --postcheck",
     "agent:stage-worldwide-automations": "node \"Codex Tournament Pipeline/scripts/automation-manager.js\"",
     "agent:cutover-worldwide-automations": "node \"Codex Tournament Pipeline/scripts/automation-manager.js\" --cutover",
     "agent:audit-worldwide-automations": "node \"Codex Tournament Pipeline/scripts/automation-manager.js\" --audit",
