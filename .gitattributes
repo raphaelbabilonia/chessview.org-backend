@@ -1,0 +1,3 @@
+# The brain keeps byte-identical copies of these files (chessview.org-brain test/backendParity.test.js)
+# and stores them with LF; keep them LF in every checkout too, also on Windows with core.autocrlf.
+src/utils/*.js text eol=lf
