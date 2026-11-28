@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const {
   canonicalFamilyKey,
   familySimilarity,
+  identityText,
+  normalizeText,
   normalizeUrl,
   tournamentContentHash,
   tournamentSourceKeys
@@ -60,6 +62,46 @@ describe("tournamentIdentity", () => {
   it("scores close cross-source records highly and different dates as zero", () => {
     assert.ok(familySimilarity(tournament, { ...tournament, venueName: tournament.venue }) >= 0.9);
     assert.equal(familySimilarity(tournament, { ...tournament, startDate: "2026-11-10" }), 0);
+  });
+
+  it("keeps the stored family keys of Latin-script tournaments unchanged", () => {
+    // Recorded from the code before non-Latin letters were kept (28 Nov 2026).
+    assert.equal(canonicalFamilyKey(tournament), "family:v1:540160d5642dc138717bc7a5096e479910fbd9fdaf5dea3658fb741216e700e7");
+    assert.equal(
+      canonicalFamilyKey({ title: "Turniej Łódź Open 2026", startDate: "2026-10-10", country: "Poland", city: "Łódź", venue: "Hala Sportowa" }),
+      "family:v1:4e4ba7206c915bdcdd7f08c1fac9b3daf4d5173f2544f05ce2eebdba7775e88c"
+    );
+  });
+
+  it("gives different tournaments in Cyrillic, Greek or Chinese different family keys", () => {
+    const qualifier = { title: "Отборочный турнир по шахматам", startDate: "2026-12-05", country: "Russia", city: "Новосибирск" };
+    const cupFinal = { ...qualifier, title: "Финал Открытого Кубка Новосибирска" };
+    const otherCity = { ...qualifier, city: "Хабаровск" };
+    assert.notEqual(canonicalFamilyKey(qualifier), canonicalFamilyKey(cupFinal));
+    assert.notEqual(canonicalFamilyKey(qualifier), canonicalFamilyKey(otherCity));
+    assert.notEqual(
+      canonicalFamilyKey({ title: "ΠΑΝΕΛΛΗΝΙΟ ΠΡΩΤΑΘΛΗΜΑ", startDate: "2026-12-14", country: "Greece" }),
+      canonicalFamilyKey({ title: "ΚΥΠΕΛΛΟ ΑΘΗΝΩΝ", startDate: "2026-12-14", country: "Greece" })
+    );
+    assert.notEqual(
+      canonicalFamilyKey({ title: "全国象棋锦标赛", startDate: "2026-12-14", country: "China" }),
+      canonicalFamilyKey({ title: "城市国际象棋公开赛", startDate: "2026-12-14", country: "China" })
+    );
+  });
+
+  it("still matches the same Cyrillic tournament across case, accents and noise words", () => {
+    const first = { title: "Кубок Новосибирска Open", startDate: "2026-12-19", country: "Russia", city: "Новосибирск" };
+    const second = { ...first, title: "КУБОК НОВОСИБИРСКА", country: "RUSSIA" };
+    assert.equal(canonicalFamilyKey(first), canonicalFamilyKey(second));
+    assert.equal(identityText("Кубок «Этюд»"), "кубок этюд");
+    assert.equal(identityText("Milano Internationál"), normalizeText("Milano Internationál"));
+  });
+
+  it("scores Cyrillic tournaments by their title and city, not as empty strings", () => {
+    const event = { title: "Финал Открытого Кубка Новосибирска", startDate: "2026-12-19", endDate: "2026-12-19", country: "Russia", city: "Новосибирск" };
+    assert.ok(familySimilarity(event, { ...event }) >= 0.9);
+    assert.equal(familySimilarity(event, { ...event, city: "Хабаровск" }), 0);
+    assert.ok(familySimilarity(event, { ...event, title: "Детский турнир «Первые шаги»" }) < 0.68);
   });
 
   it("canonicalizes country aliases used by source feeds", () => {

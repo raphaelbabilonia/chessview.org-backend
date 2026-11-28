@@ -22,6 +22,26 @@ const normalizeText = (value) =>
     .trim()
     .replace(/\s+/g, " ");
 
+// normalizeText keeps only a-z and 0-9, so a Cyrillic, Greek, Chinese or Arabic title or city
+// came out empty: two different Russian Chess-Results tournaments on the same dates in the
+// same city both had the family key "russia||date|date||" and the second merged into the first
+// (TW-1127). identityText keeps the letters of every script, but only for text that has a
+// letter outside the Latin script; any other text gives exactly what normalizeText gives, so
+// the family keys already stored for those events do not change.
+const NON_LATIN_LETTER = /(?!\p{Script=Latin})\p{L}/u;
+const hasNonLatinLetter = (value) => NON_LATIN_LETTER.test(String(value || ""));
+const identityText = (value) => {
+  if (!hasNonLatinLetter(value)) return normalizeText(value);
+  return String(value || "")
+    .normalize("NFKD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .replace(/\s+/g, " ");
+};
+
 const datePart = (value) => {
   if (!value) return "";
   if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
@@ -30,7 +50,7 @@ const datePart = (value) => {
 };
 
 const titleFamily = (value) =>
-  normalizeText(value)
+  identityText(value)
     .split(" ")
     .filter((word) => word && !FAMILY_NOISE_WORDS.has(word))
     .join(" ");
@@ -110,10 +130,10 @@ const canonicalFamilySignature = (item = {}) => {
   const comparable = comparableTournament(item);
   return [
     normalizeText(comparable.country),
-    normalizeText(comparable.city),
+    identityText(comparable.city),
     comparable.startDate,
     comparable.endDate,
-    normalizeText(comparable.venue),
+    identityText(comparable.venue),
     titleFamily(comparable.title)
   ].join("|");
 };
@@ -158,8 +178,8 @@ const familySimilarity = (candidate = {}, existing = {}) => {
 
   const candidateCountry = normalizeText(candidate.country);
   const existingCountry = normalizeText(existing.country || existing.location?.country);
-  const candidateCity = normalizeText(candidate.city || candidate.location?.city);
-  const existingCity = normalizeText(existing.city || existing.location?.city);
+  const candidateCity = identityText(candidate.city || candidate.location?.city);
+  const existingCity = identityText(existing.city || existing.location?.city);
   if (candidateCountry && existingCountry && candidateCountry !== existingCountry) return 0;
   if (candidateCity && existingCity && candidateCity !== existingCity) return 0;
 
@@ -168,8 +188,8 @@ const familySimilarity = (candidate = {}, existing = {}) => {
   if (candidateCity && candidateCity === existingCity) score += 0.15;
   if (datePart(candidate.endDate || candidate.startDate) === datePart(existing.endDate || existing.startDate)) score += 0.1;
 
-  const candidateVenue = normalizeText(candidate.venue || candidate.venueName);
-  const existingVenue = normalizeText(existing.venue || existing.venueName);
+  const candidateVenue = identityText(candidate.venue || candidate.venueName);
+  const existingVenue = identityText(existing.venue || existing.venueName);
   if (candidateVenue && existingVenue && candidateVenue === existingVenue) score += 0.1;
 
   score += titleSimilarity(candidate.title, existing.title) * 0.4;
@@ -185,6 +205,7 @@ module.exports = {
   datePart,
   escapeRegex,
   familySimilarity,
+  identityText,
   normalizeText,
   normalizeUrl,
   titleFamily,
