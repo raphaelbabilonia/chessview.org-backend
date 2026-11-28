@@ -653,7 +653,8 @@ const mapTournament = async (item, organizer, existing = null, { preservePrimary
     startDate: existing.startDate || incoming.startDate,
     endDate: existing.endDate || incoming.endDate,
     timeControl: existing.timeControl || incoming.timeControl,
-    country: existing.country || incoming.country,
+    // An older spelling of the same country gives way to the one name (canonicalCountryName).
+    country: canonicalCountryName(existing.country) || incoming.country,
     ratingType: existing.ratingType || incoming.ratingType,
     sourceOrganizerName: existing.sourceOrganizerName || incoming.sourceOrganizerName,
     websiteUrl: existing.websiteUrl || incoming.websiteUrl,

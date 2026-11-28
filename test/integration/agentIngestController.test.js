@@ -402,6 +402,29 @@ describe("agentIngestController", () => {
     assert.ok(kept.sourceRefs.some((ref) => ref.originalId === "rating-42"));
   });
 
+  it("gives an older spelling of the country the one name when another source updates the record", async () => {
+    await postIngest(client, "/api/agent-ingest/tournaments", { dryRun: false, runId: "first", items: [tournamentItem] });
+    const event = await Event.findOne({ title: tournamentItem.title });
+    await Event.updateOne(
+      { _id: event._id },
+      { $set: { country: "Bosnia & Herzegovina" }, $addToSet: { sourceKeys: "source:rating list:id:rating-43" } }
+    );
+    const corroborating = {
+      ...tournamentItem,
+      sourceName: "Rating List",
+      sourceUrl: "https://example.org/rating/43",
+      originalId: "rating-43",
+      dedupeKey: "rating:43",
+      metadata: { ...tournamentItem.metadata, sourceAudit: { authority: "rating calendar" } }
+    };
+
+    const update = await postIngest(client, "/api/agent-ingest/tournaments", { dryRun: false, runId: "again", items: [corroborating] });
+    assert.equal(update.body.meta.created, 0);
+    const kept = await Event.findById(event._id).lean();
+    assert.equal(kept.source.name, tournamentItem.sourceName);
+    assert.equal(kept.country, "Bosnia and Herzegovina");
+  });
+
   describe("reviewed duplicate resolution", () => {
     const rival = {
       ...tournamentItem,

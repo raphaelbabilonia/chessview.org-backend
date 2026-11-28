@@ -110,5 +110,10 @@ describe("tournamentIdentity", () => {
     assert.equal(canonicalCountryName("Republic of Turkiye"), "Turkey");
     assert.equal(canonicalCountryName("Korea"), "South Korea");
     assert.equal(canonicalCountryName("Türkiye"), "Turkey");
+    assert.equal(canonicalCountryName("Bosnia & Herzegovina"), "Bosnia and Herzegovina");
+    assert.equal(canonicalCountryName("Faroer Islands"), "Faroe Islands");
+    assert.equal(canonicalCountryName("Russian Federation"), "Russia");
+    assert.equal(canonicalCountryName("Viet Nam"), "Vietnam");
+    assert.equal(canonicalCountryName("Bosnia and Herzegovina"), "Bosnia and Herzegovina");
   });
 });
