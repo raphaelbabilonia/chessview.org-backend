@@ -9,7 +9,7 @@ const EventDocument = require("../models/EventDocument");
 const calculateStandings = require("../utils/calculateStandings");
 const { canManageEvent, canViewEvent, publicEventStatuses } = require("../utils/permissions");
 const { eventListItem, isIndexableEvent, publicEventDetail, publicEventLinks, publicOrganizer, publicPlayer } = require("../utils/publicSerializers");
-const slugify = require("../utils/slugify");
+const { eventSlug } = require("../utils/eventSlug");
 const { excludeSyntheticTestEventsQuery, isSyntheticTestEvent } = require("../utils/syntheticTestEvents");
 
 const MAX_PUBLIC_LIMIT = 100;
@@ -174,7 +174,7 @@ const eventCountMap = async (Model, eventIds) => {
 };
 
 const makeSlug = async (title) => {
-  const base = slugify(title);
+  const base = eventSlug(title);
   let slug = base;
   let suffix = 2;
   while (await Event.findOne({ slug })) {

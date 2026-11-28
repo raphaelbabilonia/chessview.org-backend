@@ -5,6 +5,7 @@ const NewsItem = require("../models/NewsItem");
 const User = require("../models/User");
 const { REQUIRED_NEWS_IMAGE_REASON, hasRequiredNewsImage } = require("../utils/newsImagePolicy");
 const slugify = require("../utils/slugify");
+const { eventSlug } = require("../utils/eventSlug");
 const { safeHttpUrl, safeLinks } = require("../utils/safeUrl");
 const { isSyntheticTestEvent } = require("../utils/syntheticTestEvents");
 const { canonicalCountryName } = require("../utils/countryNames");
@@ -185,7 +186,7 @@ const findAgentOrganizer = async () => {
 };
 
 const makeUniqueEventSlug = async (title, existingId = null) => {
-  const base = slugify(title);
+  const base = eventSlug(title);
   let slug = base;
   let suffix = 2;
   // eslint-disable-next-line no-await-in-loop
