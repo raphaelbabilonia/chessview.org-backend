@@ -15,6 +15,7 @@ const tournamentRoutes = require("./routes/tournamentRoutes");
 const errorMiddleware = require("./middleware/errorMiddleware");
 const { parseOrigins } = require("./config/env");
 const logger = require("./services/logger");
+const { isSameHostRequest, trustedAddresses } = require("./utils/rateLimitExemption");
 
 const app = express();
 
@@ -62,12 +63,14 @@ app.use(
   })
 );
 
+// The website's own server renders (all visitors at once) are not counted: see rateLimitExemption.js.
+const sameHostAddresses = trustedAddresses();
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 900,
   standardHeaders: "draft-8",
   legacyHeaders: false,
-  skip: () => process.env.NODE_ENV === "test"
+  skip: (req) => process.env.NODE_ENV === "test" || isSameHostRequest(req, sameHostAddresses)
 });
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
