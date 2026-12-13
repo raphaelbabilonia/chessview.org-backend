@@ -92,3 +92,13 @@ test("the 13 Dec plan removes no record twice and never removes a kept one (TW-1
   assert.equal(removed.some((slug) => kept.has(slug)), false);
   assert.equal(removed.includes("alba-grand-prix-rapid-2026"), false);
 });
+
+test("the second 13 Dec plan removes no record twice and touches no record of the first plan (TW-1457)", () => {
+  const first = require("../../src/scripts/data/duplicate-event-merges-2026-12-13.json");
+  const second = require("../../src/scripts/data/duplicate-event-merges-2026-12-13b.json");
+  const firstSlugs = new Set(first.merges.flatMap((merge) => [merge.keep, merge.remove]));
+  const removed = second.merges.map((merge) => merge.remove);
+  assert.equal(second.merges.length, 14);
+  assert.equal(new Set(removed).size, removed.length);
+  assert.equal(second.merges.some((merge) => firstSlugs.has(merge.keep) || firstSlugs.has(merge.remove)), false);
+});

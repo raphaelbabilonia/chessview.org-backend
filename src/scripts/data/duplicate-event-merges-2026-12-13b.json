@@ -1,0 +1,20 @@
+{
+  "reviewedAt": "2026-12-13",
+  "rule": "TW-1457, second plan: same title family, same start and end date, same country, the same place written in two languages or spellings (Muenchen/Munchen, Alicante/Alacant, Bangalore/Bengaluru, Warsaw/Warszawa, Naples/Napoli, Mangalore/Mangaluru, a Vietnamese address with and without accents). Each pair checked by hand: two different sources, no two ids of one source, the copy has no sections or players, the kept record is public.",
+  "merges": [
+    { "keep": "xiii-torneo-verano-alicante", "remove": "xiii-torneo-verano-alicante-2" },
+    { "keep": "ccm-blitz-masters-iii", "remove": "ccm-blitz-masters-iii-2" },
+    { "keep": "ccm-blitz-masters-iv", "remove": "ccm-blitz-masters-iv-2" },
+    { "keep": "ccm-rapid-masters-iii", "remove": "ccm-rapid-masters-iii-2" },
+    { "keep": "6th-check-n-mate-all-india-open-fide-rated-rapid-chess-tournament-2", "remove": "6th-check-n-mate-all-india-open-fide-rated-rapid-chess-tournament" },
+    { "keep": "vi-open-internacional-vila-del-vendrell-memorial-josep-maria-pellicer", "remove": "vi-open-internacional-vila-del-vendrell-memorial-josep-maria-pellicer-2" },
+    { "keep": "arche-puchar-polski-amatorow-warszawa-open", "remove": "arche-puchar-polski-amatorow-warszawa-open-2" },
+    { "keep": "warsaw-chess-masters-autumn-2026-im-round-robin", "remove": "warsaw-chess-masters-autumn-2026-im-round-robin-2" },
+    { "keep": "80th-parents-love-chess-rated-series-standard", "remove": "80th-parents-love-chess-rated-series-standard-2" },
+    { "keep": "prvi-sahovski-turnir-hadzici-fusion-fest", "remove": "prvi-sahovski-turnir-hadzici-fusion-fest-2" },
+    { "keep": "1-festival-internazionale-di-scacchi-il-tesoro-di-san-gennaro", "remove": "1-festival-internazionale-di-scacchi-il-tesoro-di-san-gennaro-2" },
+    { "keep": "i-nocturno-vega-de-san-mateo", "remove": "i-nocturno-vega-de-san-mateo-2" },
+    { "keep": "national-under-11-open-girls-chess-championship-2026-2", "remove": "national-under-11-open-girls-chess-championship-2026" },
+    { "keep": "ii-open-internacional-de-ajedrez-ciudad-de-irun-2026-grupo-a", "remove": "ii-open-internacional-de-ajedrez-ciudad-de-irun-2026" }
+  ]
+}
