@@ -13,6 +13,7 @@ const {
   canonicalFamilyKey,
   escapeRegex,
   familySimilarity,
+  timeControlsConflict,
   normalizeText,
   normalizeUrl,
   tournamentContentHash,
@@ -454,15 +455,36 @@ const hasMatchingSource = (existing, item) => {
 };
 
 const FAMILY_CANDIDATE_LIMIT = 300;
+const FAMILY_KEY_LIMIT = 20;
+
+const idText = (value) => String(value ?? "").trim();
+
+// The source itself lists this event under another id: two ids of one source are two tournaments for that source,
+// so a family or fuzzy comparison may hold them for review but never merge them by itself (TW-1457).
+const sameSourceOtherId = (existing, item) => {
+  const sourceName = normalizeText(item.sourceName);
+  const originalId = idText(item.originalId);
+  if (!sourceName || !originalId) return false;
+  const sameSource = existingSourceRefs(existing).filter((ref) => normalizeText(ref.name) === sourceName && idText(ref.originalId));
+  return sameSource.length > 0 && !sameSource.some((ref) => idText(ref.originalId) === originalId);
+};
+
+const familyResult = (entry, item) =>
+  sameSourceOtherId(entry.existing, item)
+    ? { ambiguous: [entry], match: "ambiguous" }
+    : { ...entry, match: "family" };
 
 const findTournamentMatch = async (item) => {
   const directQuery = tournamentQuery(item);
   const direct = directQuery ? await Event.findOne(directQuery) : null;
   if (direct) return { existing: direct, match: hasMatchingSource(direct, item) ? "source" : "family" };
 
+  // A review may clear the family and fuzzy comparisons only for the events it names. Exact identity matches stay above.
+  const reviewedDistinct = new Set(normalizeArray(item.reviewedDistinctFrom).map(String));
   if (item.canonicalFamilyKey) {
-    const familyMatches = await Event.find({ canonicalFamilyKey: item.canonicalFamilyKey }).limit(2);
-    if (familyMatches.length === 1) return { existing: familyMatches[0], match: "family" };
+    const familyMatches = (await Event.find({ canonicalFamilyKey: item.canonicalFamilyKey }).sort({ _id: 1 }).limit(FAMILY_KEY_LIMIT))
+      .filter((existing) => !reviewedDistinct.has(String(existing._id)) && !timeControlsConflict(item.title, existing.title));
+    if (familyMatches.length === 1) return familyResult({ existing: familyMatches[0] }, item);
     if (familyMatches.length > 1) return { ambiguous: familyMatches, match: "ambiguous" };
   }
 
@@ -478,16 +500,12 @@ const findTournamentMatch = async (item) => {
     startDate: { $gte: dayStart, $lt: nextDay },
     ...(item.country ? { country: { $regex: `^${escapeRegex(item.country)}$`, $options: "i" } } : {})
   }).sort({ _id: 1 }).limit(FAMILY_CANDIDATE_LIMIT);
-  // A review may clear this fuzzy comparison only for the events it names. Exact identity matches stay above.
-  const reviewedDistinct = new Set(normalizeArray(item.reviewedDistinctFrom).map(String));
   const scored = candidates
     .filter((existing) => !reviewedDistinct.has(String(existing._id)))
     .map((existing) => ({ existing, score: familySimilarity(item, existing) }))
     .filter(({ score }) => score >= 0.68)
     .sort((left, right) => right.score - left.score);
-  if (scored.length === 1 && scored[0].score >= 0.86) {
-    return { existing: scored[0].existing, match: "family", score: scored[0].score };
-  }
+  if (scored.length === 1 && scored[0].score >= 0.86) return familyResult(scored[0], item);
   if (scored.length) return { ambiguous: scored, match: "ambiguous" };
   return { existing: null, match: "none" };
 };

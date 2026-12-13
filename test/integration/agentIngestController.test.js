@@ -425,6 +425,60 @@ describe("agentIngestController", () => {
     assert.equal(kept.country, "Bosnia and Herzegovina");
   });
 
+  describe("duplicates and wrong merges (TW-1457)", () => {
+    const ingest = (runId, items) => postIngest(client, "/api/agent-ingest/tournaments", { dryRun: false, runId, items });
+    const fromSource = (name, id, changes = {}) => ({
+      ...tournamentItem,
+      sourceName: name,
+      sourceUrl: `https://example.org/${encodeURIComponent(name)}/${id}`,
+      websiteUrl: `https://example.org/${encodeURIComponent(name)}/${id}`,
+      registrationUrl: "",
+      resultsUrl: "",
+      originalId: id,
+      dedupeKey: `${name}:${id}`,
+      ...changes
+    });
+
+    it("lists a tournament once when a second source writes the city with the venue", async () => {
+      const first = await ingest("city-one", [fromSource("Federation", "f-1", { venue: "", city: "Comitán" })]);
+      assert.equal(first.body.meta.created, 1);
+      const second = await ingest("city-two", [fromSource("Organizer", "o-1", { venue: "", city: "Hotel Lagos de Montebello, Comitán" })]);
+      assert.equal(second.body.meta.created, 0);
+      assert.equal(second.body.meta.merged, 1);
+      assert.equal(await Event.countDocuments({ title: tournamentItem.title }), 1);
+    });
+
+    it("keeps the Rapid and the Blitz of the same day and city apart", async () => {
+      const rapid = await ingest("rapid", [fromSource("Federation", "f-rapid", { title: "Rapid Città di Cuneo", endDate: "2026-10-10" })]);
+      assert.equal(rapid.body.meta.created, 1);
+      const blitz = await ingest("blitz", [fromSource("Organizer", "o-blitz", { title: "Blitz Città di Cuneo", endDate: "2026-10-10" })]);
+      assert.equal(blitz.body.meta.created, 1);
+      assert.equal(await Event.countDocuments({ title: /Città di Cuneo/ }), 2);
+    });
+
+    it("never merges two ids of one source by itself", async () => {
+      const first = await ingest("one", [fromSource("Federation", "f-10")]);
+      assert.equal(first.body.meta.created, 1);
+      const second = await ingest("two", [fromSource("Federation", "f-11")]);
+      assert.equal(second.body.meta.merged || 0, 0);
+      assert.equal(second.body.meta.rejected, 1);
+      assert.match(second.body.rejected[0].reasons[0], /ambiguous possible duplicate/);
+      const stored = await Event.findOne({ title: tournamentItem.title }).lean();
+      assert.ok(!stored.sourceRefs.some((ref) => ref.originalId === "f-11"));
+    });
+
+    it("lets a review keep apart two events with the same family key", async () => {
+      await ingest("one", [fromSource("Federation", "f-20")]);
+      const stored = await Event.findOne({ title: tournamentItem.title }).lean();
+      const reviewed = await ingest("reviewed", [fromSource("Organizer", "o-20", {
+        reviewedDistinctFrom: [String(stored._id)],
+        reviewedDistinctReason: "two sections with separate prize lists"
+      })]);
+      assert.equal(reviewed.body.meta.created, 1);
+      assert.equal(await Event.countDocuments({ title: tournamentItem.title }), 2);
+    });
+  });
+
   describe("reviewed duplicate resolution", () => {
     const rival = {
       ...tournamentItem,

@@ -2,10 +2,12 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   canonicalFamilyKey,
+  cityMatch,
   familySimilarity,
   identityText,
   normalizeText,
   normalizeUrl,
+  timeControlsConflict,
   tournamentContentHash,
   tournamentSourceKeys
 } = require("../../src/utils/tournamentIdentity");
@@ -102,6 +104,30 @@ describe("tournamentIdentity", () => {
     assert.ok(familySimilarity(event, { ...event }) >= 0.9);
     assert.equal(familySimilarity(event, { ...event, city: "Хабаровск" }), 0);
     assert.ok(familySimilarity(event, { ...event, title: "Детский турнир «Первые шаги»" }) < 0.68);
+  });
+
+  it("treats a city written with its venue as the same city (TW-1457)", () => {
+    assert.equal(cityMatch("Comitán", "Hotel Lagos, Comitán"), "contained");
+    assert.equal(cityMatch("Hotel Lagos, Comitán", "COMITAN"), "contained");
+    assert.equal(cityMatch("Milano", "milano"), "same");
+    assert.equal(cityMatch("Milano", "Torino"), "");
+    assert.equal(cityMatch("Roma", ""), "");
+    const event = { title: "Torneo Abierto de Comitán 2026", startDate: "2026-12-05", endDate: "2026-12-06", country: "Mexico", city: "Comitán" };
+    assert.ok(familySimilarity(event, { ...event, city: "Hotel Lagos de Montebello, Comitán" }) >= 0.86);
+    assert.equal(familySimilarity(event, { ...event, city: "Tuxtla Gutiérrez" }), 0);
+  });
+
+  it("keeps the Rapid and the Blitz of the same day apart, but not a title that names no time control (TW-1457)", () => {
+    const rapid = { title: "Rapid Città di Cuneo", startDate: "2026-12-20", endDate: "2026-12-20", country: "Italy", city: "Cuneo" };
+    const blitz = { ...rapid, title: "Blitz Città di Cuneo" };
+    assert.equal(timeControlsConflict(rapid.title, blitz.title), true);
+    assert.equal(timeControlsConflict("Semilampo di Natale", "Rapid di Natale"), false);
+    assert.equal(timeControlsConflict("Città di Cuneo", blitz.title), false);
+    assert.equal(timeControlsConflict("Rapid & Blitz Festival", blitz.title), false);
+    assert.equal(familySimilarity(rapid, blitz), 0);
+    assert.ok(familySimilarity(rapid, { ...rapid, title: "Città di Cuneo" }) >= 0.86);
+    // The stored family keys do not change: the comparison, not the key, tells the two apart.
+    assert.equal(canonicalFamilyKey(rapid), canonicalFamilyKey(blitz));
   });
 
   it("canonicalizes country aliases used by source feeds", () => {

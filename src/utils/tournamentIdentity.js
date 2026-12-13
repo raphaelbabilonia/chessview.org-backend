@@ -55,6 +55,51 @@ const titleFamily = (value) =>
     .filter((word) => word && !FAMILY_NOISE_WORDS.has(word))
     .join(" ");
 
+// Words that name a time control. titleFamily drops them, so "Open Rapid" and "Open" stay one family when only one
+// title names it. Two titles that both name a time control, and name different ones, are different tournaments:
+// "Rapid Citta di Cuneo" and "Blitz Citta di Cuneo" on the same day were merged into one (TW-1457).
+const TIME_CONTROL_WORDS = new Map([
+  ["blitz", "blitz"],
+  ["lampo", "blitz"],
+  ["bullet", "bullet"],
+  ["rapid", "rapid"],
+  ["rapide", "rapid"],
+  ["rapido", "rapid"],
+  ["rapidplay", "rapid"],
+  ["semilampo", "rapid"],
+  ["schnellschach", "rapid"],
+  ["rapidschaak", "rapid"],
+  ["snelschaak", "rapid"],
+  ["classical", "classical"],
+  ["classico", "classical"],
+  ["standard", "classical"]
+]);
+
+const titleTimeControls = (value) =>
+  new Set(identityText(value).split(" ").map((word) => TIME_CONTROL_WORDS.get(word)).filter(Boolean));
+
+const timeControlsConflict = (left, right) => {
+  const leftControls = titleTimeControls(left);
+  const rightControls = titleTimeControls(right);
+  if (!leftControls.size || !rightControls.size) return false;
+  return ![...leftControls].some((control) => rightControls.has(control));
+};
+
+// "same" for one city, "contained" when every word of the shorter city is in the longer one ("Comitan" and
+// "Hotel Lagos, Comitan"), "" when the cities differ. Any difference used to count as two places, which listed
+// 110 tournaments twice (TW-1457).
+const cityMatch = (left, right) => {
+  const leftCity = identityText(left);
+  const rightCity = identityText(right);
+  if (!leftCity || !rightCity) return "";
+  if (leftCity === rightCity) return "same";
+  const leftWords = leftCity.split(" ");
+  const rightWords = rightCity.split(" ");
+  const [shorter, longer] = leftWords.length <= rightWords.length ? [leftWords, rightWords] : [rightWords, leftWords];
+  const longerWords = new Set(longer);
+  return shorter.every((word) => longerWords.has(word)) ? "contained" : "";
+};
+
 const normalizeUrl = (value) => {
   try {
     const parsed = new URL(value);
@@ -181,11 +226,14 @@ const familySimilarity = (candidate = {}, existing = {}) => {
   const candidateCity = identityText(candidate.city || candidate.location?.city);
   const existingCity = identityText(existing.city || existing.location?.city);
   if (candidateCountry && existingCountry && candidateCountry !== existingCountry) return 0;
-  if (candidateCity && existingCity && candidateCity !== existingCity) return 0;
+  const city = cityMatch(candidateCity, existingCity);
+  if (candidateCity && existingCity && !city) return 0;
+  if (timeControlsConflict(candidate.title, existing.title)) return 0;
 
   let score = 0.25;
   if (candidateCountry && candidateCountry === existingCountry) score += 0.1;
-  if (candidateCity && candidateCity === existingCity) score += 0.15;
+  if (city === "same") score += 0.15;
+  if (city === "contained") score += 0.1;
   if (datePart(candidate.endDate || candidate.startDate) === datePart(existing.endDate || existing.startDate)) score += 0.1;
 
   const candidateVenue = identityText(candidate.venue || candidate.venueName);
@@ -201,6 +249,7 @@ const escapeRegex = (value) => String(value || "").replace(/[.*+?^${}()|[\]\\]/g
 module.exports = {
   canonicalFamilyKey,
   canonicalFamilySignature,
+  cityMatch,
   comparableTournament,
   datePart,
   escapeRegex,
@@ -208,6 +257,7 @@ module.exports = {
   identityText,
   normalizeText,
   normalizeUrl,
+  timeControlsConflict,
   titleFamily,
   tournamentContentHash,
   tournamentSourceKeys
