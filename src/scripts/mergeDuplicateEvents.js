@@ -103,9 +103,12 @@ const main = async () => {
   }
   if (!args.apply) return;
 
-  for (const { keep, remove, changes } of steps) {
-    console.log(`BACKUP ${JSON.stringify({ keep, remove })}`);
-    await Event.updateOne({ _id: keep._id }, { $set: changes });
+  for (const { keep, remove } of steps) {
+    // Read the kept record again: when several copies merge into one record, each step must add to what the
+    // step before saved, or the second step would drop the first copy's source keys (and ingest recreate it).
+    const current = await Event.findById(keep._id).lean();
+    console.log(`BACKUP ${JSON.stringify({ keep: current, remove })}`);
+    await Event.updateOne({ _id: keep._id }, { $set: mergedEventChanges(current, remove) });
     await Event.deleteOne({ _id: remove._id });
   }
   console.log(`Merged ${steps.length} pair(s).`);
