@@ -38,7 +38,11 @@ const storage = multer.diskStorage({
 const upload = multer({
   storage,
   // One image plus the text fields of frameUploadSchema, which are all short.
-  limits: { fileSize: 2 * 1024 * 1024, files: 1, fields: 32, parts: 33, fieldSize: 2048 },
+  limits: {
+    fileSize: 2 * 1024 * 1024, files: 1, fields: 32, parts: 33, fieldSize: 2048,
+    // multer leaves these off; without them two crafted field names freeze the process (GHSA-535w-7cp7-47q4).
+    fieldNestingDepth: 3, fieldArrayIndexLimit: 100
+  },
   fileFilter: (req, file, cb) => {
     if (file.mimetype !== "image/jpeg") {
       const err = new Error("Only JPEG images are accepted");
