@@ -582,6 +582,13 @@ const normalizeNewsInput = (item = {}) => {
   return normalized;
 };
 
+// A secondary source can identify a different title and key for the same event.
+// Preview and persistence must make the same choice about the primary record.
+const tournamentWriteIdentity = (item, primary) => ({
+  title: primary?.title || item.title,
+  dedupeKey: primary?.dedupeKey || item.dedupeKey || ""
+});
+
 const mapTournament = async (item, organizer, existing = null, { preservePrimary = false } = {}) => {
   const startDate = asDate(item.startDate);
   const endDate = asDate(item.endDate, startDate);
@@ -611,9 +618,8 @@ const mapTournament = async (item, organizer, existing = null, { preservePrimary
   const sourceKeys = [...new Set([...normalizeArray(existing?.sourceKeys), ...item.sourceKeys])].sort();
   const sourceRefs = mergeSourceRefs(existing, item);
   const incoming = {
-    title: item.title,
+    ...tournamentWriteIdentity(item, preservePrimary ? existing : null),
     slug: existing?.slug || (await makeUniqueEventSlug(item.title, existing?._id)),
-    dedupeKey: item.dedupeKey || "",
     canonicalFamilyKey: item.canonicalFamilyKey,
     sourceKeys,
     sourceRefs,
@@ -660,9 +666,7 @@ const mapTournament = async (item, organizer, existing = null, { preservePrimary
 
   return {
     ...incoming,
-    title: existing.title || incoming.title,
     slug: existing.slug,
-    dedupeKey: existing.dedupeKey || incoming.dedupeKey,
     description: existing.description || incoming.description,
     organizer: existing.organizer,
     city: existing.city || incoming.city,
@@ -799,13 +803,21 @@ const ingestTournaments = async ({ items, dryRun = false }) => {
           title: item.title
         });
       }
+      // A corroborating source must not replace the facts of the record it was merged into.
+      const preservePrimary = Boolean(existing) && (found.match === "family" || !isPrimarySource(existing, item)) &&
+        sourceAuthority(existing) >= sourceAuthority(item);
       if (dryRun) {
         const target = existing ? (found.match === "family" ? result.merged : result.updated) : result.created;
+        const projectedIdentity = tournamentWriteIdentity(item, preservePrimary ? existing : null);
+        // Keep reviewed inputs and ordinary plans unchanged. Expose a distinct
+        // stored identity before a caller decides whether to submit any writes.
+        const differs = projectedIdentity.title !== item.title || projectedIdentity.dedupeKey !== (item.dedupeKey || "");
         target.push({
           targetId: existing ? String(existing._id) : null,
           title: item.title,
           dedupeKey: item.dedupeKey,
           sourceIdentity,
+          ...(differs ? { projectedIdentity } : {}),
           action: existing ? (found.match === "family" ? "would_merge" : "would_update") : "would_create"
         });
         continue;
@@ -816,9 +828,6 @@ const ingestTournaments = async ({ items, dryRun = false }) => {
         continue;
       }
 
-      // A corroborating source must not replace the facts of the record it was merged into.
-      const preservePrimary = Boolean(existing) && (found.match === "family" || !isPrimarySource(existing, item)) &&
-        sourceAuthority(existing) >= sourceAuthority(item);
       const payload = await mapTournament(item, organizer, existing, { preservePrimary });
       if (existing) {
         Object.assign(existing, payload);

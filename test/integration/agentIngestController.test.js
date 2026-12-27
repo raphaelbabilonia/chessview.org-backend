@@ -190,6 +190,8 @@ describe("agentIngestController", () => {
     assert.equal(res.status, 200);
     assert.equal(res.body.dryRun, true);
     assert.equal(res.body.meta.created, 1);
+    // Keep ordinary previews byte-compatible with plans already under review.
+    assert.equal(Object.hasOwn(res.body.created[0], "projectedIdentity"), false);
     assert.equal(await Event.countDocuments({ dedupeKey: tournamentItem.dedupeKey }), 0);
   });
 
@@ -359,11 +361,26 @@ describe("agentIngestController", () => {
       dedupeKey: "vesus:event:123",
       registrationStatus: "full"
     };
+    const preview = await postIngest(client, "/api/agent-ingest/tournaments", {
+      dryRun: true,
+      runId: "preview-family-source-two",
+      items: [secondSource]
+    });
+    const predicted = preview.body.merged[0];
+    assert.equal(predicted.targetId, first.body.created[0].id);
+    assert.equal(predicted.dedupeKey, secondSource.dedupeKey);
+    assert.equal(predicted.title, secondSource.title);
+    assert.deepEqual(predicted.projectedIdentity, {
+      dedupeKey: tournamentItem.dedupeKey,
+      title: tournamentItem.title
+    });
+    assert.equal((await Event.findById(predicted.targetId).lean()).sourceRefs.length, 1);
     const second = await postIngest(client, "/api/agent-ingest/tournaments", {
       dryRun: false,
       runId: "family-source-two",
       items: [secondSource]
     });
+    assert.deepEqual(second.body.merged[0], { id: predicted.targetId, ...predicted.projectedIdentity });
     assert.equal(second.body.meta.created, 0);
     assert.equal(second.body.meta.merged, 1);
     assert.equal(await Event.countDocuments({ title: tournamentItem.title }), 1);
@@ -393,7 +410,25 @@ describe("agentIngestController", () => {
     event.sourceKeys = [...(event.sourceKeys || []), "source:rating list:id:rating-42"];
     await event.save();
 
+    const preview = await postIngest(client, "/api/agent-ingest/tournaments", {
+      dryRun: true, runId: "preview-section", items: [section]
+    });
+    const predicted = preview.body.updated[0];
+    assert.equal(predicted.targetId, String(event._id));
+    assert.equal(predicted.dedupeKey, section.dedupeKey);
+    assert.equal(predicted.title, section.title);
+    assert.deepEqual(predicted.projectedIdentity, {
+      title: tournamentItem.title,
+      dedupeKey: tournamentItem.dedupeKey
+    });
+    const titleOnly = await postIngest(client, "/api/agent-ingest/tournaments", {
+      dryRun: true, runId: "preview-title", items: [{ ...section, dedupeKey: tournamentItem.dedupeKey }]
+    });
+    assert.deepEqual(titleOnly.body.updated[0].projectedIdentity, predicted.projectedIdentity);
+    const unchanged = await Event.findById(event._id).lean();
+    assert.equal(unchanged.sourceRefs.some((ref) => ref.originalId === "rating-42"), false);
     const update = await postIngest(client, "/api/agent-ingest/tournaments", { dryRun: false, runId: "section", items: [section] });
+    assert.deepEqual(update.body.updated[0], { id: predicted.targetId, ...predicted.projectedIdentity });
     assert.equal(update.body.meta.created, 0);
     const kept = await Event.findById(event._id).lean();
     assert.equal(kept.title, tournamentItem.title);

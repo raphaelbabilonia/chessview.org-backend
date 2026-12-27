@@ -139,6 +139,14 @@ npm run events:coordinates:api -- --geocode --apply
 
 ## Tournament Acquisition Workflow
 
+Tournament previews keep the incoming `title`, `dedupeKey` and `sourceIdentity`.
+When an update or merge would retain a different primary title or key, the row
+also includes `projectedIdentity` with the expected stored `title` and `dedupeKey`.
+This is part of the preview and its hash. A publisher that requires the reviewed
+identity to match the stored one must hold such a plan before submitting any
+batch. Check the actual result separately. A preview grants no write permission
+and cannot guarantee that a record will remain unchanged.
+
 Tournament collectors run from `chessview.org-brain` and write only to its ignored local queues. Codex review finalizers produce immutable, manifest-scoped outbox entries; the brain's shared dispatcher is the only scheduled tournament publishing path. The following compatibility commands still work from this backend checkout:
 
 ```bash
