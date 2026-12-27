@@ -10,30 +10,67 @@ const coordinateIsValid = ([longitude, latitude] = []) =>
   latitude >= -90 &&
   latitude <= 90;
 
-const queryForItem = (item = {}) => {
-  const clauses = [];
-  if (item.eventId) clauses.push({ _id: item.eventId });
-  if (item._id) clauses.push({ _id: item._id });
-  if (item.slug) clauses.push({ slug: item.slug });
-  if (item.dedupeKey) clauses.push({ dedupeKey: item.dedupeKey });
-  if (item.originalId) clauses.push({ "source.originalId": item.originalId });
-  if (item.sourceUrl) clauses.push({ "source.url": item.sourceUrl });
-  return clauses.length ? { $or: clauses } : null;
+const selectors = {
+  slug: "slug",
+  dedupeKey: "dedupeKey",
+  originalId: "source.originalId",
+  sourceUrl: "source.url"
+};
+
+const resolveTarget = async (item) => {
+  const conflict = { reason: "event-identity-conflict" };
+  const ids = [item.eventId, item._id].filter((value) => value !== undefined);
+  if (ids.some((id) => typeof id !== "string" || !id.trim())) return conflict;
+  const [id, otherId] = ids.map((value) => value.trim().toLowerCase());
+  if (otherId && id !== otherId) return conflict;
+
+  const filter = {};
+  for (const [field, path] of Object.entries(selectors)) {
+    const value = item[field];
+    if (value == null || value === "") continue;
+    if (typeof value !== "string" || !value.trim()) return conflict;
+    filter[path] = value.trim();
+  }
+
+  // A calendar link can cover many events. Never let it override a specific ID.
+  if (id) {
+    const event = await Event.findOne({ _id: id });
+    if (!event) return { event: null };
+    for (const [path, expected] of Object.entries(filter)) {
+      const actual = path.split(".").reduce((row, key) => row?.[key], event);
+      if (String(actual ?? "").trim() !== expected) return conflict;
+    }
+    return { event };
+  }
+
+  if (!Object.keys(filter).length) return { reason: "missing-event-identity" };
+  const candidates = await Event.find(filter).limit(2);
+  if (candidates.length > 1) return { reason: "ambiguous-event-identity" };
+  return { event: candidates[0] };
 };
 
 const cleanCoordinates = (value) => {
-  if (!Array.isArray(value)) return null;
+  if (!Array.isArray(value) || value.length !== 2) return null;
+  if (!value.every((part) => typeof part === "number" || (typeof part === "string" && part.trim()))) return null;
   const coordinates = value.map(Number);
   return coordinateIsValid(coordinates) ? coordinates : null;
 };
 
 const coordinateCountryMatches = (event, item) => {
+  const current = locationFromEvent(event).country;
+  const supplied = cleanCountry(item.country);
+  const currentCode = countryCodeFor(current);
+  const itemCode = countryCodeFor(supplied);
+  if (current && supplied) {
+    if (currentCode && itemCode) {
+      if (currentCode !== itemCode) return false;
+    } else if (current.toLowerCase() !== supplied.toLowerCase()) {
+      return false;
+    }
+  }
   const suppliedCode = String(item.coordinateCountryCode || "").trim().toLowerCase();
-  if (!suppliedCode) return true;
-
-  const country = cleanCountry(item.country || locationFromEvent(event).country);
-  const expectedCode = countryCodeFor(country);
-  return !expectedCode || suppliedCode === expectedCode;
+  const expectedCode = currentCode || itemCode;
+  return !suppliedCode || !expectedCode || suppliedCode === expectedCode;
 };
 
 const coordinatePatch = (event, item) => {
@@ -44,7 +81,7 @@ const coordinatePatch = (event, item) => {
   const currentLocation = event.location?.toObject ? event.location.toObject() : event.location || {};
   const eventLocation = locationFromEvent(event);
   const city = item.city || eventLocation.city || currentLocation.city || "";
-  const country = cleanCountry(item.country || eventLocation.country || currentLocation.country || "");
+  const country = cleanCountry(eventLocation.country || item.country || "");
   const region = item.region || eventLocation.region || currentLocation.region || "";
   const coordinateSource = item.coordinateSource || item.source || "agent-coordinate-backfill";
 
@@ -106,19 +143,17 @@ const applyEventCoordinateUpdates = async ({ items, dryRun = false }) => {
 
   for (const item of Array.isArray(items) ? items : []) {
     try {
-      const query = queryForItem(item);
-      const coordinates = cleanCoordinates(item.coordinates);
-
-      if (!query) {
-        result.rejected.push({ title: item.title || "", reason: "missing-event-identity" });
-        continue;
-      }
+      const coordinates = cleanCoordinates(item?.coordinates);
       if (!coordinates) {
-        result.rejected.push({ title: item.title || "", reason: "invalid-coordinates" });
+        result.rejected.push({ title: item?.title || "", reason: "invalid-coordinates" });
         continue;
       }
 
-      const event = await Event.findOne(query);
+      const { event, reason } = await resolveTarget(item);
+      if (reason) {
+        result.rejected.push({ title: item.title || "", reason });
+        continue;
+      }
       if (!event) {
         result.skipped.push({ title: item.title || "", reason: "event-not-found" });
         continue;
@@ -146,7 +181,7 @@ const applyEventCoordinateUpdates = async ({ items, dryRun = false }) => {
         source: patchResult.patch.location.coordinateSource
       });
     } catch (error) {
-      result.errors.push({ title: item.title || "", message: error.message });
+      result.errors.push({ title: item?.title || "", message: error.message });
     }
   }
 

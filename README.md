@@ -137,6 +137,8 @@ When direct database access is not the authoritative production path, use the pr
 npm run events:coordinates:api -- --geocode --apply
 ```
 
+Send the event ID returned by the public listing with each coordinate pair. The API uses that ID alone to select the event, then checks that the supplied slug, deduplication key, original ID and source URL still match. A missing event is skipped. Conflicting identifiers, a country mismatch or an invalid pair are rejected. Without an ID, all supplied identifiers together must match exactly one event. The same checks apply to previews. Refresh the listing before reconsidering rejected or skipped entries.
+
 ## Tournament Acquisition Workflow
 
 Tournament previews keep the incoming `title`, `dedupeKey` and `sourceIdentity`.

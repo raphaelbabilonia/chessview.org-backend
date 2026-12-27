@@ -668,6 +668,108 @@ describe("agentIngestController", () => {
     assert.deepEqual(updated.metadata.logistics.coordinates, [7.551, 44.384]);
   });
 
+  describe("coordinate targets", () => {
+    const sourceUrl = "https://calendar.example.invalid/season";
+    const point = { coordinates: [8.2, 45.1], country: "Italy", coordinateCountryCode: "it" };
+    const send = async (item, dryRun = false) => {
+      const res = await postIngest(client, "/api/agent-ingest/coordinates", { items: [item], dryRun });
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.errors, []);
+      return res.body;
+    };
+    let first, second;
+    beforeEach(async () => {
+      const { organizer } = await Event.findOne({ slug: "chess-view-open-cuneo" }).lean();
+      const row = (suffix) => ({
+        title: "Test section " + suffix, slug: "test-section-" + suffix, organizer,
+        city: "City " + suffix, country: "Italy", startDate: "2027-01-15", endDate: "2027-01-16",
+        source: { name: "Synthetic calendar", url: sourceUrl, originalId: "section-" + suffix }
+      });
+      [first, second] = await Event.create([row("a"), row("b")]);
+    });
+
+    it("uses the requested event even when two sections share the listing link", async () => {
+      for (const event of [second, first]) {
+        const item = { ...point, eventId: String(event._id), slug: event.slug, originalId: event.source.originalId, sourceUrl };
+        const preview = await send(item, true);
+        assert.deepEqual(preview.updated.map((row) => row.id), [item.eventId]);
+        assert.equal(await Event.countDocuments({ _id: event._id, "location.coordinates": { $exists: true } }), 0);
+        const applied = await send(item);
+        assert.deepEqual(applied.updated.map((row) => row.id), [item.eventId]);
+        const saved = await Event.findById(event._id).lean();
+        assert.deepEqual(saved.location.coordinates, point.coordinates);
+        if (event === second) {
+          const other = await Event.findById(first._id).lean();
+          assert.equal(other.location?.coordinates, undefined);
+        }
+      }
+    });
+
+    it("does not substitute a sibling event for a missing ID or conflicting selectors", async () => {
+      for (const dryRun of [true, false]) {
+        const missing = await send({ ...point, eventId: "000000000000000000000001", sourceUrl }, dryRun);
+        assert.equal(missing.meta.updated, 0);
+        assert.equal(missing.skipped[0].reason, "event-not-found");
+        for (const conflict of [
+          { slug: second.slug }, { originalId: second.source.originalId },
+          { sourceUrl: sourceUrl + "/other" }, { dedupeKey: "different" }, { _id: String(second._id) },
+          { eventId: "", slug: first.slug }, { eventId: null, slug: first.slug }, { slug: [first.slug] }
+        ]) {
+          const result = await send({ ...point, eventId: String(first._id), ...conflict }, dryRun);
+          assert.equal(result.meta.updated, 0);
+          assert.equal(result.rejected[0].reason, "event-identity-conflict");
+        }
+      }
+      assert.equal(await Event.countDocuments({ "source.url": sourceUrl, "location.coordinates": { $exists: true } }), 0);
+    });
+
+    it("requires a unique match for the combination of secondary identifiers", async () => {
+      for (const dryRun of [true, false]) {
+        const none = await send(point, dryRun);
+        assert.equal(none.rejected[0].reason, "missing-event-identity");
+        const ambiguous = await send({ ...point, sourceUrl }, dryRun);
+        assert.equal(ambiguous.meta.updated, 0);
+        assert.equal(ambiguous.rejected[0].reason, "ambiguous-event-identity");
+        const disjoint = await send({ ...point, slug: first.slug, originalId: second.source.originalId }, dryRun);
+        assert.equal(disjoint.skipped[0].reason, "event-not-found");
+        const result = await send({ ...point, sourceUrl, originalId: second.source.originalId }, dryRun);
+        assert.deepEqual(result.updated.map((row) => row.id), [String(second._id)]);
+      }
+    });
+
+    it("keeps the existing country authoritative and rejects unusable coordinates", async () => {
+      const target = { ...point, _id: String(first._id) };
+      for (const country of [{ country: "Spain", coordinateCountryCode: "es" }, { country: "Spain" },
+        { country: "Spain", coordinateCountryCode: "" }, { coordinateCountryCode: "es" }]) {
+        const result = await send({ ...target, ...country });
+        assert.equal(result.meta.updated, 0);
+        assert.equal(result.rejected[0].reason, "coordinate-country-mismatch");
+      }
+      for (const coordinates of [[null, null], [false, true], [" ", 1], [1], [1, 2, 3], [0, -92]]) {
+        const result = await send({ ...target, coordinates });
+        assert.equal(result.rejected[0].reason, "invalid-coordinates");
+      }
+      const check = await Event.findById(first._id).lean();
+      assert.equal(check.location?.coordinates, undefined);
+      const valid = await send({ ...target, coordinates: ["0", "45.0"] });
+      assert.deepEqual(valid.updated[0].coordinates, [0, 45]);
+    });
+
+    it("allows country aliases and empty optional selectors without replacing the stored country", async () => {
+      first.country = "United States";
+      await first.save();
+      const applied = await send({
+        eventId: String(first._id).toUpperCase(), _id: String(first._id),
+        country: "USA", coordinateCountryCode: "US", coordinates: [-122, 38],
+        dedupeKey: "", originalId: "", sourceUrl: ""
+      });
+      assert.deepEqual(applied.updated.map((row) => row.id), [String(first._id)]);
+      const saved = await Event.findById(first._id).lean();
+      assert.equal(saved.country, "United States");
+      assert.equal(saved.location.country, "United States");
+    });
+  });
+
   it("publishes news idempotently and feeds GET /api/news", async () => {
     const first = await postIngest(client, "/api/agent-ingest/news", {
       dryRun: false,
