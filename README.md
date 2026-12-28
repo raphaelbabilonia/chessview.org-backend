@@ -99,6 +99,17 @@ npm run verify
 
 This runs the Node test suite, checks JavaScript syntax, and audits dependencies at moderate severity or higher.
 
+After startup the server logs one `event.indexes` entry for tournament lookups.
+It checks index definitions without reading events or delaying readiness.
+`source` and `family` say `reviewed` for the expected unique partial definitions
+and `other` for a different visible definition with the same keys.
+`dedupe`, `origin` and `listing` check key patterns only.
+`absent` means no exact ordered key pattern matched. `unavailable` means the
+matching definitions were hidden or marked as building. `event.indexes_unknown`
+means the metadata check failed or returned no usable information.
+This does not prove which query plan was used. The check never creates or drops
+indexes. Keep the identity migration and collision review separate.
+
 ## Curated Tournament Data
 
 The backend does not run automatic scrapers, crawler jobs, or source-specific API importers. Public event data is created and updated through the ChessView API by organizers, admins, or supervised agentic workflows that review source material before publishing.
