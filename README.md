@@ -110,6 +110,17 @@ means the metadata check failed or returned no usable information.
 This does not prove which query plan was used. The check never creates or drops
 indexes. Keep the identity migration and collision review separate.
 
+The Event schema declares four non-unique read indexes for calendar source
+keys, event family, listing URL and start date. Each ends in `_id` and covers
+rows where the first field exists. They allow multiple matches so the ingest
+service can still hold conflicts for review. Existing index settings apply.
+The startup report waits for model initialization in the background. Its
+`lookup` group checks these four definitions separately. Look for `present`
+on each, even if the single-field `source` and `family` checks say `absent`.
+When automatic index creation is disabled, verify the expected definitions
+through the deployment process. Do not run a uniqueness migration to speed
+up a read.
+
 ## Curated Tournament Data
 
 The backend does not run automatic scrapers, crawler jobs, or source-specific API importers. Public event data is created and updated through the ChessView API by organizers, admins, or supervised agentic workflows that review source material before publishing.

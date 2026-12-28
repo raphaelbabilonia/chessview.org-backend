@@ -1,6 +1,8 @@
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { reportEventIndexes } = require("../../src/services/eventIndexStatus");
+const { reportEventIndexes, declareEventLookups, reportAfterInit } = require("../../src/services/eventIndexStatus");
+
+const noLookups = { source: "absent", family: "absent", listing: "absent", day: "absent" };
 
 const source = {
   key: { sourceKeys: 1 },
@@ -41,7 +43,7 @@ describe("event lookup indexes at startup", () => {
     ]);
     assert.deepEqual(row, {
       event: "event.indexes", source: "reviewed", family: "reviewed",
-      dedupe: "present", origin: "present", listing: "present"
+      dedupe: "present", origin: "present", listing: "present", lookup: noLookups
     });
   });
 
@@ -53,7 +55,7 @@ describe("event lookup indexes at startup", () => {
     ]);
     assert.deepEqual(row, {
       event: "event.indexes", source: "unavailable", family: "other",
-      dedupe: "absent", origin: "absent", listing: "unavailable"
+      dedupe: "absent", origin: "absent", listing: "unavailable", lookup: noLookups
     });
   });
 
@@ -67,6 +69,46 @@ describe("event lookup indexes at startup", () => {
       assert.equal((await read([source, altered])).source, "reviewed");
       assert.equal((await read([altered, source])).source, "reviewed");
     }
+  });
+
+  it("keeps all four lookup indexes non-unique and separate from the identity migration", async () => {
+    const indexes = [];
+    declareEventLookups({ index: (key, options) => indexes.push({ key, ...options }) });
+    const fields = ["sourceKeys", "canonicalFamilyKey", "source.url", "startDate"];
+    assert.equal(indexes.length, fields.length);
+    for (const field of fields) {
+      const def = indexes.find(({ key }) => Object.keys(key)[0] === field);
+      assert.deepEqual(Object.entries(def.key), [[field, 1], ["_id", 1]]);
+      assert.deepEqual(def.partialFilterExpression, { [field]: { $exists: true } });
+      assert.equal(Boolean(def.unique), false);
+    }
+    const row = await read(indexes);
+    assert.equal(row.source, "absent");
+    assert.equal(row.family, "absent");
+    assert.deepEqual(row.lookup, { source: "present", family: "present", listing: "present", day: "present" });
+    const altered = await read([
+      source, family, { ...indexes[0], unique: true }, { ...indexes[1], hidden: true },
+      { ...indexes[2], partialFilterExpression: { unrelated: true } }, { key: { _id: 1, startDate: 1 } }
+    ]);
+    assert.equal(altered.source, "reviewed");
+    assert.equal(altered.family, "reviewed");
+    assert.deepEqual(altered.lookup, { source: "other", family: "unavailable", listing: "other", day: "absent" });
+  });
+
+  it("reads metadata only after model initialization and tolerates a failed initialization", async () => {
+    let finish;
+    const ready = new Promise((resolve) => { finish = resolve; });
+    const seen = [];
+    const logger = { info: (event) => seen.push(event), warn: (...args) => seen.push(args) };
+    const collection = { listIndexes: () => ({ toArray: async () => [source] }) };
+    const pending = reportAfterInit({ init: () => ready, collection }, logger);
+    await Promise.resolve();
+    assert.deepEqual(seen, []);
+    finish();
+    await pending;
+    assert.deepEqual(seen, ["event.indexes"]);
+    await reportAfterInit({ init: async () => { throw new Error("untrusted"); }, collection }, logger);
+    assert.deepEqual(seen, ["event.indexes", ["event.indexes_unknown"]]);
   });
 
   it("treats a failed read or empty response as unknown without logging the cause", async () => {

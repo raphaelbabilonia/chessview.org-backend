@@ -5,7 +5,7 @@ const { connectDB } = require("./config/db");
 const { validateEnv } = require("./config/env");
 const logger = require("./services/logger");
 const Event = require("./models/Event");
-const { reportEventIndexes } = require("./services/eventIndexStatus");
+const { reportAfterInit } = require("./services/eventIndexStatus");
 
 const PORT = process.env.PORT || 5000;
 const HOST = process.env.HOST || "127.0.0.1";
@@ -27,7 +27,7 @@ connectDB()
         environment: process.env.NODE_ENV || "development"
       });
       if (typeof process.send === "function") process.send("ready");
-      void reportEventIndexes(Event.collection, logger);
+      void reportAfterInit(Event, logger);
     });
     server.on("error", (error) => {
       logger.error("server.listener_error", { error });
