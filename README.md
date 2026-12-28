@@ -149,6 +149,21 @@ identity to match the stored one must hold such a plan before submitting any
 batch. Check the actual result separately. A preview grants no write permission
 and cannot guarantee that a record will remain unchanged.
 
+An exact key can still be ambiguous. If the keys point to different events,
+the API returns both matches for review. Different IDs from one calendar
+also require review, including IDs in supporting references. A new reference
+is saved even if the primary tournament facts have not changed. Within one
+batch, an intervening calendar does not release an earlier claim on a target.
+A preview also checks proposed keys and identical new title and family pairs.
+Each row is checked again on import. Do not rely on the preview to simulate
+all interactions between rows or changes made by another client.
+
+PatternChess Events requires a visible link to the credited event. Check
+the first link for the exact event URL after merging. Existing links and
+named registration, results, website and regulations links have priority.
+If one obscures the credit, the row is held for review. Resolve the conflict
+without discarding a registration or sending a second copy of the event.
+
 Tournament collectors run from `chessview.org-brain` and write only to its ignored local queues. Codex review finalizers produce immutable, manifest-scoped outbox entries; the brain's shared dispatcher is the only scheduled tournament publishing path. The following compatibility commands still work from this backend checkout:
 
 ```bash

@@ -437,10 +437,13 @@ const mergeSourceRefs = (existing, item) => {
   return refs;
 };
 
-const hasMatchingSourceHash = (existing, item) =>
-  existingSourceRefs(existing).some(
-    (ref) => item.sourceKeys.includes(ref.sourceKey) && ref.contentHash && ref.contentHash === item.contentHash
-  );
+const hasMatchingSourceHash = (existing, item) => {
+  // A second calendar can confirm the same facts. Its reference still has to be saved.
+  const refs = new Map(existingSourceRefs(existing).map((ref) => [ref.sourceKey, ref]));
+  const hash = refs.get(sourceRefFor(item).sourceKey)?.contentHash;
+  if (!hash || hash !== item.contentHash) return false;
+  return incomingSourceRefs(item).every((ref) => refs.has(ref.sourceKey));
+};
 
 const isPrimarySource = (existing, item) =>
   normalizeText(existing?.source?.name) === normalizeText(item.sourceName) &&
@@ -459,32 +462,40 @@ const FAMILY_KEY_LIMIT = 20;
 
 const idText = (value) => String(value ?? "").trim();
 
-// The source itself lists this event under another id: two ids of one source are two tournaments for that source,
-// so a family or fuzzy comparison may hold them for review but never merge them by itself (TW-1457).
-const sameSourceOtherId = (existing, item) => {
-  const sourceName = normalizeText(item.sourceName);
-  const originalId = idText(item.originalId);
-  if (!sourceName || !originalId) return false;
-  const sameSource = existingSourceRefs(existing).filter((ref) => normalizeText(ref.name) === sourceName && idText(ref.originalId));
-  return sameSource.length > 0 && !sameSource.some((ref) => idText(ref.originalId) === originalId);
+// An event can have many calendars, but two distinct IDs from one calendar
+// require a review. Check supporting references as well as the main entry.
+const calendarIds = (item) => {
+  const ids = new Map();
+  for (const ref of [sourceRefFor(item), ...normalizeArray(item.sourceRefs)]) {
+    const name = normalizeText(ref?.name);
+    const id = idText(ref?.originalId);
+    if (!name || !id) continue;
+    if (ids.has(name) && ids.get(name) !== id) return null;
+    ids.set(name, id);
+  }
+  return ids;
 };
 
-const familyResult = (entry, item) =>
-  sameSourceOtherId(entry.existing, item)
-    ? { ambiguous: [entry], match: "ambiguous" }
-    : { ...entry, match: "family" };
+const conflictingCalendar = (existing, ids) =>
+  [existing.source, ...normalizeArray(existing.sourceRefs)].some((ref) => {
+    const name = normalizeText(ref?.name);
+    const id = idText(ref?.originalId);
+    return id && ids.has(name) && ids.get(name) !== id;
+  });
 
 const findTournamentMatch = async (item) => {
   const directQuery = tournamentQuery(item);
-  const direct = directQuery ? await Event.findOne(directQuery) : null;
-  if (direct) return { existing: direct, match: hasMatchingSource(direct, item) ? "source" : "family" };
+  // Distinct lookup keys can point at two different events. Never choose by storage order.
+  const direct = directQuery ? await Event.find(directQuery).limit(2) : [];
+  if (direct.length > 1) return { ambiguous: direct, match: "ambiguous" };
+  if (direct.length) return { existing: direct[0], match: hasMatchingSource(direct[0], item) ? "source" : "family" };
 
   // A review may clear the family and fuzzy comparisons only for the events it names. Exact identity matches stay above.
   const reviewedDistinct = new Set(normalizeArray(item.reviewedDistinctFrom).map(String));
   if (item.canonicalFamilyKey) {
     const familyMatches = (await Event.find({ canonicalFamilyKey: item.canonicalFamilyKey }).sort({ _id: 1 }).limit(FAMILY_KEY_LIMIT))
       .filter((existing) => !reviewedDistinct.has(String(existing._id)) && !timeControlsConflict(item.title, existing.title));
-    if (familyMatches.length === 1) return familyResult({ existing: familyMatches[0] }, item);
+    if (familyMatches.length === 1) return { existing: familyMatches[0], match: "family" };
     if (familyMatches.length > 1) return { ambiguous: familyMatches, match: "ambiguous" };
   }
 
@@ -505,7 +516,7 @@ const findTournamentMatch = async (item) => {
     .map((existing) => ({ existing, score: familySimilarity(item, existing) }))
     .filter(({ score }) => score >= 0.68)
     .sort((left, right) => right.score - left.score);
-  if (scored.length === 1 && scored[0].score >= 0.86) return familyResult(scored[0], item);
+  if (scored.length === 1 && scored[0].score >= 0.86) return { ...scored[0], match: "family" };
   if (scored.length) return { ambiguous: scored, match: "ambiguous" };
   return { existing: null, match: "none" };
 };
@@ -589,23 +600,55 @@ const tournamentWriteIdentity = (item, primary) => ({
   dedupeKey: primary?.dedupeKey || item.dedupeKey || ""
 });
 
-const mapTournament = async (item, organizer, existing = null, { preservePrimary = false } = {}) => {
+const tournamentLinks = (item, existing) => uniqueLinks([
+  ...normalizeArray(existing?.externalLinks),
+  item.websiteUrl && { label: "Website", type: "website", url: item.websiteUrl, sourceName: item.sourceName },
+  item.registrationUrl && { label: "Registration", type: "registration", url: item.registrationUrl, sourceName: item.sourceName },
+  item.resultsUrl && { label: "Results", type: "results", url: item.resultsUrl, sourceName: item.sourceName },
+  item.regulationsUrl && { label: "Regulations", type: "regulations", url: item.regulationsUrl, sourceName: item.sourceName },
+  ...normalizeArray(item.externalLinks).map((link) => ({
+    label: link.label,
+    type: link.type || "external",
+    url: link.url,
+    sourceName: link.sourceName || item.sourceName
+  }))
+]);
+
+// Check the links visible on the public card, after the existing event has taken precedence.
+const creditsVisible = (item, links) => {
+  const name = "PatternChess Events";
+  const required = normalizeArray(item.sourceRefs).filter((ref) => trimString(ref?.name) === name);
+  if (item.sourceName === name) required.push({ url: item.sourceUrl, originalId: item.originalId });
+  if (!required.length) return true;
+  const byUrl = new Map(links.map((link) => [link.url, link]));
+  return required.every((ref) => {
+    const id = trimString(ref.originalId);
+    if (!/^[1-9]\d{0,14}$/.test(id) || ref.url !== "https://events.patternchess.com/events/" + id) return false;
+    const link = byUrl.get(ref.url);
+    return link?.label === name && (link.type == null || link.type === "source" || link.type === "external");
+  });
+};
+
+// The preview cannot see an insert from the same batch yet. Remember its proposed key too.
+const claimsFor = (item, existing, ids) => {
+  const sources = [...ids].map(([name, id]) => [name, "id:" + id]);
+  const primary = normalizeText(item.sourceName);
+  if (!ids.has(primary)) sources.push([primary, "url:" + item.sourceUrl]);
+  const claims = [];
+  for (const [name, identity] of sources) {
+    if (existing) claims.push([JSON.stringify([name, "target", String(existing._id)]), identity]);
+    if (item.dedupeKey) claims.push([JSON.stringify([name, "key", item.dedupeKey]), identity]);
+    if (!existing && item.canonicalFamilyKey) {
+      claims.push([JSON.stringify([name, "family", item.canonicalFamilyKey, normalizeText(item.title)]), identity]);
+    }
+  }
+  return claims;
+};
+
+const mapTournament = async (item, organizer, existing, { preservePrimary, externalLinks }) => {
   const startDate = asDate(item.startDate);
   const endDate = asDate(item.endDate, startDate);
   const metadata = normalizeTournamentMetadata(item);
-  const externalLinks = uniqueLinks([
-    item.websiteUrl && { label: "Website", type: "website", url: item.websiteUrl, sourceName: item.sourceName },
-    item.registrationUrl && { label: "Registration", type: "registration", url: item.registrationUrl, sourceName: item.sourceName },
-    item.resultsUrl && { label: "Results", type: "results", url: item.resultsUrl, sourceName: item.sourceName },
-    item.regulationsUrl && { label: "Regulations", type: "regulations", url: item.regulationsUrl, sourceName: item.sourceName },
-    ...normalizeArray(item.externalLinks).map((link) => ({
-      label: link.label,
-      type: link.type || "external",
-      url: link.url,
-      sourceName: link.sourceName || item.sourceName
-    }))
-  ]);
-
   const registrationStatus = allowedRegistrationStatuses.has(item.registrationStatus)
     ? item.registrationStatus
     : item.registrationUrl
@@ -660,7 +703,6 @@ const mapTournament = async (item, organizer, existing = null, { preservePrimary
   };
 
   if (!existing || !preservePrimary) {
-    incoming.externalLinks = uniqueLinks([...normalizeArray(existing?.externalLinks), ...incoming.externalLinks]);
     return incoming;
   }
 
@@ -684,7 +726,6 @@ const mapTournament = async (item, organizer, existing = null, { preservePrimary
     regulationsUrl: existing.regulationsUrl || incoming.regulationsUrl,
     source: existing.source,
     status: existing.status === "cancelled" || incoming.status === "cancelled" ? "cancelled" : existing.status || incoming.status,
-    externalLinks: uniqueLinks([...normalizeArray(existing.externalLinks), ...incoming.externalLinks]),
     metadata: mergeTournamentMetadata(
       existing.metadata?.toObject ? existing.metadata.toObject() : existing.metadata,
       incoming.metadata,
@@ -755,6 +796,8 @@ const ingestTournaments = async ({ items, dryRun = false }) => {
         reasons.push("reviewedDistinctFrom requires reviewedDistinctReason");
       }
       const sourceIdentity = tournamentSourceIdentity(item);
+      const ids = calendarIds(item);
+      if (!ids) reasons.push("conflicting IDs from one calendar in the source references. Review this event.");
       if (identityCollisions.has(sourceIdentity)) reasons.push(identityCollisions.get(sourceIdentity));
       if (isSyntheticTestEvent(item)) reasons.push("synthetic/local test fixture is not allowed in production ingest");
       const query = tournamentQuery(item);
@@ -773,12 +816,13 @@ const ingestTournaments = async ({ items, dryRun = false }) => {
       }
 
       const found = await findTournamentMatch(item);
-      if (found.match === "ambiguous") {
+      const ambiguous = found.ambiguous || (found.existing && conflictingCalendar(found.existing, ids) ? [found] : null);
+      if (ambiguous) {
         result.rejected.push({
           title: item.title,
           dedupeKey: item.dedupeKey || "",
           reasons: ["ambiguous possible duplicate; manual review required"],
-          ambiguousEvents: found.ambiguous.map((entry) => {
+          ambiguousEvents: ambiguous.map((entry) => {
             const event = entry.existing || entry;
             return { id: String(event._id), title: event.title, slug: event.slug, score: entry.score };
           })
@@ -786,23 +830,27 @@ const ingestTournaments = async ({ items, dryRun = false }) => {
         continue;
       }
       const existing = found.existing;
-      if (existing) {
-        const targetId = String(existing._id);
-        const previousClaim = claimedTargets.get(targetId);
-        if (previousClaim && previousClaim.sourceName === normalizeText(item.sourceName) && previousClaim.identity !== sourceIdentity) {
-          result.rejected.push({
-            title: item.title,
-            dedupeKey: item.dedupeKey || "",
-            reasons: [`same-target collision with ${previousClaim.title}; distinct identities from one source resolved to event ${targetId}`]
-          });
-          continue;
-        }
-        claimedTargets.set(targetId, {
-          identity: sourceIdentity,
-          sourceName: normalizeText(item.sourceName),
-          title: item.title
+      const unchanged = existing && found.match === "source" && hasMatchingSourceHash(existing, item);
+      const externalLinks = tournamentLinks(item, existing);
+      if (!creditsVisible(item, unchanged ? uniqueLinks(normalizeArray(existing.externalLinks)) : externalLinks)) {
+        result.rejected.push({
+          title: item.title,
+          dedupeKey: item.dedupeKey || "",
+          reasons: ["required event credit missing or obscured by another link. Review the event links."]
         });
+        continue;
       }
+      const claims = claimsFor(item, existing, ids);
+      const conflict = claims.find(([key, identity]) => claimedTargets.has(key) && claimedTargets.get(key) !== identity);
+      if (conflict) {
+        result.rejected.push({
+          title: item.title,
+          dedupeKey: item.dedupeKey || "",
+          reasons: ["same-target collision. Two different IDs came from one source."]
+        });
+        continue;
+      }
+      for (const [key, identity] of claims) claimedTargets.set(key, identity);
       // A corroborating source must not replace the facts of the record it was merged into.
       const preservePrimary = Boolean(existing) && (found.match === "family" || !isPrimarySource(existing, item)) &&
         sourceAuthority(existing) >= sourceAuthority(item);
@@ -823,12 +871,12 @@ const ingestTournaments = async ({ items, dryRun = false }) => {
         continue;
       }
 
-      if (existing && found.match === "source" && hasMatchingSourceHash(existing, item)) {
+      if (unchanged) {
         result.skipped.push({ id: String(existing._id), title: existing.title, reason: "source content unchanged" });
         continue;
       }
 
-      const payload = await mapTournament(item, organizer, existing, { preservePrimary });
+      const payload = await mapTournament(item, organizer, existing, { preservePrimary, externalLinks });
       if (existing) {
         Object.assign(existing, payload);
         await existing.save();
@@ -836,6 +884,7 @@ const ingestTournaments = async ({ items, dryRun = false }) => {
         target.push({ id: String(existing._id), title: existing.title, dedupeKey: existing.dedupeKey });
       } else {
         const event = await Event.create(payload);
+        for (const [key, identity] of claimsFor(item, event, ids)) claimedTargets.set(key, identity);
         result.created.push({ id: String(event._id), title: event.title, dedupeKey: event.dedupeKey });
       }
     } catch (error) {

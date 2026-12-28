@@ -474,6 +474,135 @@ describe("agentIngestController", () => {
       ...changes
     });
 
+    const preview = (runId, items) => postIngest(client, "/api/agent-ingest/tournaments", { dryRun: true, runId, items });
+    const calendarRef = (id) => ({
+      name: "Club Calendar",
+      originalId: id,
+      url: "https://calendar.example.org/" + id,
+      sourceKey: "source:club calendar:id:" + id
+    });
+    const creditName = "PatternChess Events";
+    const creditUrl = "https://events.patternchess.com/events/980000019";
+    const creditRef = { name: creditName, url: creditUrl, originalId: "980000019" };
+    const credit = { label: creditName, url: creditUrl };
+
+    it("holds a different native ID even when the dedupe key matches directly", async () => {
+      const first = fromSource("Federation", "one");
+      await ingest("seed-direct", [first]);
+      const changed = fromSource("federation", "two", { dedupeKey: first.dedupeKey });
+      const stored = await Event.findOne({ dedupeKey: first.dedupeKey }).lean();
+      for (const submit of [preview, ingest]) {
+        const response = await submit("disagree-direct", [changed]);
+        assert.equal(response.body.meta.rejected, 1);
+        assert.equal(response.body.rejected[0].ambiguousEvents[0].id, String(stored._id));
+      }
+      assert.deepEqual(await Event.findById(stored._id).lean(), stored);
+    });
+
+    it("shows both exact matches when two lookup keys point at different events", async () => {
+      const first = fromSource("Federation", "one");
+      const second = fromSource("Federation", "two", { startDate: "2026-11-11", endDate: "2026-11-12" });
+      assert.equal((await ingest("two-days", [first, second])).body.meta.created, 2);
+      const query = { title: tournamentItem.title };
+      const stored = await Event.find(query).sort({ _id: 1 }).lean();
+      const mixed = { ...second, dedupeKey: first.dedupeKey };
+      for (const submit of [preview, ingest]) {
+        const response = await submit("two-targets", [mixed]);
+        assert.equal(response.body.meta.rejected, 1);
+        assert.deepEqual(response.body.rejected[0].ambiguousEvents.map((e) => e.id).sort(), stored.map((e) => String(e._id)));
+      }
+      assert.deepEqual(await Event.find(query).sort({ _id: 1 }).lean(), stored);
+    });
+
+    for (const seeded of [true, false]) {
+      it("remembers a calendar across intervening rows on " + (seeded ? "an existing" : "a new") + " event", async () => {
+        const dedupeKey = "shared-entry";
+        if (seeded) await ingest("seed-shared", [fromSource("Venue", "v", { dedupeKey })]);
+        const items = [
+          fromSource("Federation", "first", { dedupeKey }),
+          fromSource("Organizer", "another", { dedupeKey }),
+          fromSource("Federation", "last", { dedupeKey })
+        ];
+        for (const submit of [preview, ingest]) {
+          const response = await submit("interleaved", items);
+          assert.equal(response.body.meta.rejected, 1);
+          assert.equal(response.body.meta.errors, 0);
+        }
+        const events = await Event.find({ title: tournamentItem.title }).lean();
+        assert.equal(events.length, 1);
+        const ids = events[0].sourceRefs.map((ref) => ref.originalId);
+        assert.ok(ids.includes("first") && ids.includes("another") && !ids.includes("last"));
+      });
+    }
+
+    it("previews a same-calendar conflict on a new family with different dedupe keys", async () => {
+      const items = [fromSource("Federation", "r1"), fromSource("Federation", "r2")];
+      assert.equal((await preview("plan-family", items)).body.meta.rejected, 1);
+      assert.equal(await Event.countDocuments({ title: tournamentItem.title }), 0);
+      assert.equal((await ingest("create-family", items)).body.meta.rejected, 1);
+      assert.equal(await Event.countDocuments({ title: tournamentItem.title }), 1);
+    });
+
+    it("checks calendar IDs carried by the supporting references before a write or a skip", async () => {
+      const left = calendarRef("left");
+      const right = calendarRef("right");
+      const first = fromSource("Federation", "one", { sourceRefs: [left] });
+      const bad = { ...first, sourceRefs: [left, right] };
+      assert.equal((await ingest("mixed-refs", [bad])).body.meta.rejected, 1);
+      assert.equal((await ingest("one-ref", [first])).body.meta.created, 1);
+      const stored = await Event.findOne({ dedupeKey: first.dedupeKey }).lean();
+      for (const changed of [
+        { ...first, sourceRefs: [right] },
+        fromSource("Club Calendar", "right", { dedupeKey: first.dedupeKey }),
+        fromSource("Organizer", "org", { sourceRefs: [{ ...right, sourceKey: left.sourceKey }] })
+      ]) {
+        assert.equal((await preview("plan-refs", [changed])).body.meta.rejected, 1);
+        assert.equal((await ingest("write-refs", [changed])).body.meta.rejected, 1);
+      }
+      assert.deepEqual(await Event.findById(stored._id).lean(), stored);
+    });
+
+    it("retains a new source even if the primary facts did not change, then skips a repeat", async () => {
+      const first = fromSource("Federation", "one");
+      await ingest("original-source", [first]);
+      const joined = { ...first, sourceRefs: [calendarRef("a")] };
+      assert.equal((await ingest("add-source", [joined])).body.meta.updated, 1);
+      assert.equal((await ingest("same-confirmation", [joined])).body.meta.skipped, 1);
+      const stored = await Event.findOne({ dedupeKey: first.dedupeKey }).lean();
+      assert.equal(stored.source.name, first.sourceName);
+      assert.deepEqual(stored.sourceRefs.map((ref) => ref.originalId).sort(), ["a", "one"]);
+    });
+
+    it("holds a required credit hidden by an existing named link without replacing the registration", async () => {
+      const first = fromSource("Federation", "one", { registrationUrl: creditUrl });
+      const joined = fromSource(creditName, creditRef.originalId, {
+        sourceUrl: creditUrl, websiteUrl: "", dedupeKey: first.dedupeKey, externalLinks: [credit]
+      });
+      await ingest("registration", [first]);
+      const before = await Event.findOne({ dedupeKey: first.dedupeKey }).lean();
+      assert.ok(before.externalLinks.some((link) => link.url === creditUrl && link.type === "registration"));
+      for (const submit of [preview, ingest]) {
+        const response = await submit("hidden-credit", [joined]);
+        assert.equal(response.body.meta.rejected, 1);
+        assert.match(response.body.rejected[0].reasons[0], /credit/);
+      }
+      assert.deepEqual(await Event.findById(before._id).lean(), before);
+    });
+
+    it("requires a visible event credit for a secondary reference and preserves it on a later update", async () => {
+      const joined = fromSource("Organizer", "one", { sourceRefs: [creditRef], externalLinks: [credit] });
+      for (const bad of [{ ...joined, externalLinks: [] }, { ...joined, websiteUrl: creditUrl }]) {
+        assert.equal((await preview("plan-credit", [bad])).body.meta.rejected, 1);
+        assert.equal((await ingest("ingest-credit", [bad])).body.meta.rejected, 1);
+      }
+      assert.equal((await ingest("credited", [joined])).body.meta.created, 1);
+      const change = fromSource("Organizer", "one", { city: "Torino" });
+      assert.equal((await ingest("update-venue", [change])).body.meta.updated, 1);
+      const after = await Event.findOne({ dedupeKey: joined.dedupeKey }).lean();
+      assert.equal(after.externalLinks.filter((entry) => entry.url === creditUrl && entry.label === creditName).length, 1);
+      assert.ok(after.sourceRefs.some((entry) => entry.name === creditName && entry.originalId === creditRef.originalId));
+    });
+
     it("lists a tournament once when a second source writes the city with the venue", async () => {
       const first = await ingest("city-one", [fromSource("Federation", "f-1", { venue: "", city: "Comitán" })]);
       assert.equal(first.body.meta.created, 1);
